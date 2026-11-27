@@ -1,7 +1,8 @@
 """Colruyt receipt splitter — tiny stdlib web server.
 
 Run:  python3 app.py   then open http://localhost:8000
-The user imports a receipt PDF in the browser (POST /api/import).
+The user imports a receipt in the browser (POST /api/import): the digital
+PDF, or a photo of the paper receipt (OCR'd with Tesseract).
 GET /api/receipt still reads the single PDF in ./in.
 """
 from __future__ import annotations
@@ -15,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
 
-from colruyt_parser import parse_pdf
+from colruyt_parser import parse_image, parse_pdf
 
 ROOT = Path(__file__).parent
 IN_DIR = Path(os.environ.get("RECEIPT_IN_DIR", ROOT / "in"))
@@ -25,20 +26,45 @@ PORT = int(os.environ.get("RECEIPT_PORT", "8000"))
 MAX_UPLOAD = 10 * 1024 * 1024  # 10 MB
 
 
+IMAGE_TYPES = {  # magic bytes -> file extension Tesseract understands
+    b"\xff\xd8\xff": ".jpg",
+    b"\x89PNG\r\n\x1a\n": ".png",
+    b"II*\x00": ".tif",
+    b"MM\x00*": ".tif",
+}
+
+
+def _image_ext(data: bytes) -> str | None:
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ".webp"
+    return next((ext for magic, ext in IMAGE_TYPES.items() if data.startswith(magic)), None)
+
+
 def parse_upload(data: bytes, filename: str) -> dict:
-    """Parse an uploaded receipt PDF. Raises ValueError with a user-facing message."""
-    if not data.startswith(b"%PDF"):
-        raise ValueError("That file is not a PDF.")
+    """Parse an uploaded receipt PDF or photo. Raises ValueError with a user-facing message."""
+    if data.startswith(b"%PDF"):
+        kind, ext, parse, tool = "pdf", ".pdf", parse_pdf, "pdftotext (poppler-utils)"
+    elif (ext := _image_ext(data)):
+        kind, parse, tool = "photo", parse_image, "tesseract (tesseract-ocr)"
+    else:
+        raise ValueError("That file is not a PDF or a photo (JPEG, PNG, WebP).")
     with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "receipt.pdf"
+        path = Path(tmp) / f"receipt{ext}"
         path.write_bytes(data)
         try:
-            receipt = parse_pdf(path)
-        except subprocess.CalledProcessError:
-            raise ValueError("Could not read this PDF. Is it damaged?") from None
+            receipt = parse(path)
+        except subprocess.TimeoutExpired:
+            raise ValueError("Reading this file took too long. Try a smaller photo.") from None
+        except subprocess.CalledProcessError as e:
+            if kind == "photo" and "language" in (e.stderr or "").lower():
+                raise RuntimeError("Tesseract is missing the Dutch language data (tesseract-ocr-nld).") from None
+            raise ValueError(f"Could not read this {'PDF' if kind == 'pdf' else 'photo'}. Is it damaged?") from None
         except FileNotFoundError:
-            raise RuntimeError("pdftotext (poppler-utils) is not installed on the server.") from None
+            raise RuntimeError(f"{tool} is not installed on the server.") from None
     if not receipt["items"]:
+        if kind == "photo":
+            raise ValueError("No items found in this photo. Make sure the receipt is sharp, "
+                             "well lit and fills the picture, then try again.")
         raise ValueError("No items found in this PDF. Is it a Colruyt receipt?")
     receipt["file"] = filename
     return receipt
@@ -118,7 +144,7 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(length)
 
         if self.path == "/api/import":
-            name = unquote(self.headers.get("X-Filename", "receipt.pdf"))
+            name = unquote(self.headers.get("X-Filename", "receipt"))
             try:
                 self._json(parse_upload(body, name))
             except ValueError as e:
@@ -126,8 +152,11 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:  # e.g. pdftotext not installed
                 self._json({"error": str(e)}, 500)
         else:
-            payload = json.loads(body or b"{}")
-            self._json(split(payload["items"], payload["participants"], payload["assignments"]))
+            try:
+                payload = json.loads(body or b"{}")
+                self._json(split(payload["items"], payload["participants"], payload["assignments"]))
+            except (ValueError, KeyError, TypeError, ArithmeticError):
+                self._json({"error": "Invalid split request."}, 400)
 
     def log_message(self, fmt, *args):
         pass
