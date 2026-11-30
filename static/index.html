@@ -294,11 +294,19 @@ function reviewStatus() {
   document.getElementById('go').disabled = !!bad || !r.items.length;
 }
 
-// quantity x unit price, as a fix for an amount that OCR misread
+// quantity x unit price (minus a discount), as a fix for an amount that OCR misread
 function expected(x) {
   const q = Number(String(x.quantity).replace(/kg$/, '').replace(',', '.'));
-  const v = q * Number(x.unit_price);
+  const v = q * Number(x.unit_price) + Number(x.discount || 0);
   return x.quantity && x.unit_price && v > 0 ? (Math.round(v * 100) / 100).toFixed(2) : null;
+}
+
+// "8 × € 1,29 − € 2,58 korting": how the amount was made up
+function qtyText(x) {
+  const parts = [];
+  if (x.quantity) parts.push(`${esc(x.quantity)} × ${eur(x.unit_price)}`);
+  if (x.discount) parts.push(`− ${eur(-x.discount)} ${esc((x.discount_names || []).join(', ') || 'discount')}`);
+  return parts.join(' ');
 }
 
 function addItem(name = '', amount = '0.00') {
@@ -323,7 +331,7 @@ function renderReview() {
               <input type="text" data-f="name" data-i="${i}" value="${esc(x.name)}" placeholder="Item name" aria-label="Item name">
               <input type="text" data-f="amount" data-i="${i}" class="amt" value="${esc(fmtIn(x.amount))}" inputmode="decimal" aria-label="Amount">
               <button data-del="${i}" title="Remove line" aria-label="Remove line">×</button>
-              ${x.quantity || x.check ? `<div class="meta">${x.quantity ? `${esc(x.quantity)} × ${eur(x.unit_price)}` : ''}${
+              ${x.quantity || x.discount || x.check ? `<div class="meta">${qtyText(x)}${
                 x.check ? ` doesn’t match, please check${expected(x) ? ` <button class="small" data-fix="${i}">Use ${eur(expected(x))}</button>` : ''}` : ''}</div>` : ''}
             </div>`).join('')}</div>
           <button class="small" id="addLine" style="margin-top:10px">+ Add a line</button>
@@ -440,7 +448,7 @@ function renderItem() {
   const items = S.receipt.items, it = items[S.idx], sel = S.assign[S.idx];
   const done = S.assign.filter(a => a.length).length;
   const share = sel.length ? Number(it.amount) / sel.length : null;
-  const qty = it.quantity ? `${esc(it.quantity)} × ${eur(it.unit_price)}` : Number(it.amount) < 0 ? 'Discount' : '';
+  const qty = qtyText(it) || (Number(it.amount) < 0 ? 'Discount' : '');
   app.innerHTML = `
     <div class="row spread muted num"><span>Item ${S.idx + 1} of ${items.length}</span><span>${done}/${items.length} assigned</span></div>
     <div class="bar"><div style="width:${done / items.length * 100}%"></div></div>

@@ -39,8 +39,14 @@ DATE_RE = re.compile(r"(\d{2}/\d{2}/\d{4})\s+(\d{2}:\d{2})")
 # turn "kg" into "kgf", or put the numbers on their own line (wrapped or
 # slightly rotated photo). _resolve() picks the reading where
 # qty x unit price = amount.
-OCR_LEAD_RE = re.compile(r"^\s*(?:[A-Z0-9]\s+)?(?P<art>\d{3,7})\s+(?P<rest>.*)$")
-_AMOUNT = r"(?P<amount>-?\d+,\d{2})(?:\s+[A-D])?\s*$"
+# The VAT column comes out as junk ("Al", "Af", "MIA", "IA)", "C _"), and
+# article digits get misread as letters ("S3304", "S00S9", "529B").
+OCR_LEAD_RE = re.compile(
+    r"^\s*(?:[^\s\d]{1,4}\s+){0,2}_?"
+    r"(?P<art>(?=[\dSOBIl]*\d[\dSOBIl]*\d)[\dSOBIl]{3,7})[\s/]+(?P<rest>.*)$"
+)
+# Trailing junk after the amount: VAT letter or bits of the table border ("RN")
+_AMOUNT = r"(?P<amount>-?\d+,\d{2})(?:\s+[A-Za-z]{1,3})?\s*$"
 OCR_TAIL3_RE = re.compile(
     r"(?:^|\s)(?:(?P<deposit>\d+,\d{2})\s+)?(?P<qty>\d+(?:,\d{1,3})?)\s*(?P<unit>k[a-z]{0,2})?\s+"
     r"(?P<price>\d+(?:,\d{2,3})?)\s+" + _AMOUNT
@@ -83,16 +89,42 @@ def pdf_to_text(path: Path) -> str:
     ).stdout
 
 
-def image_to_text(path: Path) -> str:
-    """OCR a receipt photo. --psm 4 = one column of text with varying sizes."""
+def image_to_text(path: Path, psm: str = "4") -> str:
+    """OCR a receipt photo.
+
+    --psm 4 = one column of text with varying sizes; --psm 6 = one uniform
+    block, which keeps the number columns on the line far more often.
+    """
     return subprocess.run(
-        ["tesseract", str(path), "stdout", "-l", OCR_LANG, "--psm", "4",
+        ["tesseract", str(path), "stdout", "-l", OCR_LANG, "--psm", psm,
          "-c", "preserve_interword_spaces=1"],
         check=True, capture_output=True, text=True, timeout=120,
     ).stdout
 
 
+def _apply_discounts(items: list[dict]) -> list[dict]:
+    """Take discount lines (negative amount, no article) off the item above them.
+
+    "Top promo 6+2 gratis  -2,58" right under "MONSTER ... 8 x 1,29 = 10,32"
+    becomes one line of 7,74 with "discount": "-2.58". A discount with no
+    item above it stays a line of its own. Returns (negative amount *with* an
+    article number) are separate products and stay as they are.
+    """
+    out: list[dict] = []
+    for item in items:
+        amount = Decimal(item["amount"])
+        if amount < 0 and not item["article"] and out and Decimal(out[-1]["amount"]) > 0:
+            prev = out[-1]
+            prev["amount"] = str(Decimal(prev["amount"]) + amount)
+            prev["discount"] = str(Decimal(prev.get("discount", "0")) + amount)
+            prev.setdefault("discount_names", []).append(item["name"])
+            continue
+        out.append(item)
+    return out
+
+
 def _summary(items: list[dict], total: str | None, text: str) -> dict:
+    items = _apply_discounts(items)
     date = DATE_RE.search(text)
     item_sum = sum((Decimal(i["amount"]) for i in items), Decimal("0"))
     return {
@@ -194,6 +226,10 @@ def _resolve(m: re.Match) -> tuple[str, Decimal, bool] | None:
         options = [("1", p) for p in _price_readings(pq)]
         for k in range(1, len(ints)):
             options += [(pq[:k], p) for p in _price_readings(pq[k:])]
+        # quantity column lost entirely: "1,39 4,17" is 3 x 1,39
+        price = _num(pq) if "," in pq else None
+        if price and amount > price and (amount / price) % 1 == 0:
+            options.append((str(int(amount / price)), price))
         for qty, price in options:
             if _fits(_num(qty), price, amount):
                 return qty, price, True
@@ -261,7 +297,8 @@ def parse_ocr_text(text: str) -> dict:
                 name_wait = (lead["art"], _ocr_name(lead["rest"]))
             continue
         if (d := OCR_DISCOUNT_RE.match(line)):
-            items.append({"article": "", "name": _ocr_name(d["name"]), "quantity": "",
+            name = re.sub(r"^\S\s+", "", d["name"])  # VAT column read as "Á", "|", ...
+            items.append({"article": "", "name": _ocr_name(name), "quantity": "",
                           "unit_price": "", "amount": str(_num(d["amount"]))})
             name_wait = nums_wait = None
         elif OCR_AMOUNT_AT_END_RE.search(line) and not OCR_OPENING_HOURS_RE.search(line):
@@ -289,9 +326,21 @@ def parse_pdf(path: Path) -> dict:
     return result
 
 
+def _ocr_score(result: dict) -> tuple:
+    items = result["items"]
+    return (sum(not i.get("check") for i in items), len(items), -len(result["skipped"]))
+
+
 def parse_image(path: Path) -> dict:
-    text = image_to_text(path)
-    result = parse_ocr_text(text)
+    # Which segmentation mode reads best depends on the photo; each run takes
+    # about a second, so try both and keep the one that recognised the most.
+    best = None
+    for psm in ("6", "4"):
+        text = image_to_text(path, psm)
+        result = parse_ocr_text(text)
+        if best is None or _ocr_score(result) > _ocr_score(best[1]):
+            best = (text, result)
+    text, result = best
     result["file"] = path.name
     result["source"] = "photo"
     result["ocr_text"] = text
