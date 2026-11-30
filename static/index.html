@@ -79,6 +79,41 @@
   .drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
   .drop svg { color: var(--accent); margin-bottom: 8px; }
   .drop strong { font-size: 1.05rem; }
+  .or { display: flex; align-items: center; gap: 10px; margin: 14px 0; color: var(--muted); font-size: .88rem; }
+  .or::before, .or::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+  .camera { width: 100%; }
+  /* review step */
+  .review { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 16px; align-items: start; }
+  .review .photo { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow: auto;
+                   border-radius: 10px; border: 1px solid var(--line); }
+  .review .photo img { display: block; width: 100%; }
+  .review.no-photo { grid-template-columns: 1fr; }
+  @media (max-width: 720px) {
+    .review { grid-template-columns: 1fr; }
+    .review .photo { position: static; max-height: 340px; order: -1; }
+    .review .edit-row { grid-template-columns: minmax(0, 1fr) 72px 26px; }
+  }
+  .edit-row { display: grid; grid-template-columns: minmax(0, 1fr) 92px 30px; gap: 6px; align-items: center;
+              padding: 5px 0; border-top: 1px solid var(--line); }
+  .edit-row:first-child { border-top: 0; }
+  .edit-row input { font: inherit; width: 100%; padding: 6px 8px; border-radius: 8px; border: 1px solid transparent;
+                    background: transparent; color: var(--ink); }
+  .edit-row input:hover { border-color: var(--line); }
+  .edit-row input:focus { outline: 2px solid var(--accent); background: var(--bg); }
+  .edit-row input.amt { text-align: right; font-variant-numeric: tabular-nums; }
+  .edit-row input.bad { border-color: var(--warn); background: var(--warn-soft); }
+  .edit-row.check { background: var(--warn-soft); border-radius: 8px; }
+  .edit-row .meta { grid-column: 1 / -1; font-size: .78rem; color: var(--muted); padding: 0 8px; margin-top: -4px; }
+  .edit-row.check .meta { color: var(--warn); }
+  .edit-row button { padding: 2px 0; border: 0; background: none; color: var(--muted); font-size: 1.1rem; }
+  .sums { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; margin-top: 12px; padding-top: 12px;
+          border-top: 2px solid var(--line); }
+  .sums input { font: inherit; width: 92px; text-align: right; padding: 4px 8px; border-radius: 8px;
+                border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
+  .suggest { display: flex; justify-content: space-between; gap: 8px; align-items: center; font-size: .88rem;
+             padding: 6px 0; border-top: 1px solid var(--line); }
+  .suggest code { font-size: .8rem; color: var(--muted); overflow-wrap: anywhere; }
+  pre.ocr { white-space: pre-wrap; font-size: .75rem; color: var(--muted); max-height: 300px; overflow: auto; }
 </style>
 </head>
 <body>
@@ -87,77 +122,124 @@
     <h1>Receipt Splitter</h1>
     <span id="meta" class="muted num"></span>
   </header>
-  <div class="steps"><div id="s1"></div><div id="s2"></div><div id="s3"></div><div id="s4"></div></div>
+  <div class="steps"><div id="s1"></div><div id="s2"></div><div id="s3"></div><div id="s4"></div><div id="s5"></div></div>
   <div id="app"></div>
 </main>
 
 <script>
-const S = { receipt: null, people: [], assign: [], idx: 0, step: 1, busy: false, importError: null };
+const S = { receipt: null, people: [], assign: [], idx: 0, step: 1, busy: false, importError: null, photoUrl: null };
 const app = document.getElementById('app');
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const eur = v => '€ ' + Number(v).toFixed(2).replace('.', ',');
 const MAX_MB = 10;
+const STEPS = {1: renderImport, 2: renderReview, 3: renderPeople, 4: renderItem, 5: renderSummary};
 
 function render() {
-  ['s1','s2','s3','s4'].forEach((id, i) => document.getElementById(id).classList.toggle('on', i < S.step));
-  ({1: renderImport, 2: renderPeople, 3: renderItem, 4: renderSummary})[S.step]();
+  ['s1','s2','s3','s4','s5'].forEach((id, i) => document.getElementById(id).classList.toggle('on', i < S.step));
+  STEPS[S.step]();
 }
 
-/* ---------- Step 1: import the receipt PDF ---------- */
+function updateMeta() {
+  const r = S.receipt;
+  document.getElementById('meta').textContent = r
+    ? `${r.date ?? ''} · ${r.items.length} items · ${eur(r.receipt_total ?? r.items_total)}` : '';
+}
+
+/* ---------- Step 1: import the receipt (PDF or photo) ---------- */
 function renderImport() {
   const r = S.receipt;
   app.innerHTML = `
     ${S.importError ? `<div class="banner warn">${esc(S.importError)}</div>` : ''}
     <div class="card">
       <h2>Import your receipt</h2>
-      <p class="muted lead">Upload the PDF of your Colruyt receipt to get started.</p>
+      <p class="muted lead">Upload the PDF of your Colruyt receipt, or a photo of the paper ticket.</p>
       <label class="drop ${S.busy ? 'busy' : ''}" id="drop">
-        <input type="file" id="file" accept="application/pdf,.pdf" ${S.busy ? 'disabled' : ''}>
+        <input type="file" id="file" accept="application/pdf,.pdf,image/*" ${S.busy ? 'disabled' : ''}>
         <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
              stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>
           <path d="M12 18v-6"/><path d="m9 14 3-3 3 3"/></svg>
         ${S.busy
-          ? '<strong>Reading receipt…</strong>'
-          : `<strong>Drop a PDF here</strong><span class="muted">or click to choose a file (max ${MAX_MB} MB)</span>`}
+          ? `<strong>${S.busyMsg}</strong>`
+          : `<strong>Drop a PDF or photo here</strong><span class="muted">or click to choose a file</span>`}
       </label>
+      <div class="or">or</div>
+      <input type="file" id="cam" accept="image/*" capture="environment" hidden>
+      <button type="button" class="camera" id="camBtn" ${S.busy ? 'disabled' : ''}>📷 Take a photo of the ticket</button>
+      <p class="hint">Photo tips: lay the ticket flat, use good light, keep it straight and let it fill the picture.
+        Long ticket? Fold away the top and bottom: only the item lines and the total are needed.</p>
     </div>
     ${r ? `<div class="row spread">
       <span class="muted">Current: ${esc(r.file ?? 'receipt')}</span>
       <button class="primary" id="keep">Keep this receipt →</button>
     </div>` : ''}`;
   document.getElementById('file').onchange = e => importFile(e.target.files[0]);
+  document.getElementById('cam').onchange = e => importFile(e.target.files[0]);
+  document.getElementById('camBtn').onclick = () => document.getElementById('cam').click();
   document.getElementById('keep')?.addEventListener('click', () => { S.step = 2; render(); });
+}
+
+const isPdf = f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
+const isImage = f => f.type.startsWith('image/') || /\.(jpe?g|png|webp|heic|heif|tiff?)$/i.test(f.name);
+
+/* Prepare a photo for OCR in the browser: apply EXIF rotation, scale the long
+   side to ~2400-3200 px (small photos up, huge ones down), grayscale + a bit of
+   contrast, and send it as JPEG. Also turns HEIC into JPEG where the browser
+   can decode it (Safari). */
+async function preparePhoto(file) {
+  let bmp;
+  try {
+    bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  } catch {
+    throw new Error(/hei[cf]/i.test(file.type + file.name)
+      ? 'This browser cannot read HEIC photos. Set your camera to "Most compatible" (JPEG) or take the photo with the button below.'
+      : `Could not open "${file.name}" as a picture.`);
+  }
+  const long = Math.max(bmp.width, bmp.height);
+  const scale = Math.min(3200 / long, Math.max(1, 2400 / long));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * scale);
+  c.height = Math.round(bmp.height * scale);
+  const ctx = c.getContext('2d');
+  ctx.filter = 'grayscale(1) contrast(1.25)';
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(bmp, 0, 0, c.width, c.height);
+  bmp.close?.();
+  return new Promise(res => c.toBlob(res, 'image/jpeg', 0.9));
 }
 
 async function importFile(file) {
   if (!file || S.busy) return;
   S.importError = null;
-  if (file.type !== 'application/pdf' && !/\.pdf$/i.test(file.name)) {
-    S.importError = `"${file.name}" is not a PDF.`; return render();
+  const photo = !isPdf(file) && isImage(file);
+  if (!photo && !isPdf(file)) {
+    S.importError = `"${file.name}" is not a PDF or a photo.`; return render();
   }
-  if (file.size > MAX_MB * 1024 * 1024) {
-    S.importError = `File too large (max ${MAX_MB} MB).`; return render();
-  }
-  S.busy = true; render();
-  let r;
+  S.busy = true;
+  S.busyMsg = photo ? 'Reading the photo… this can take a few seconds' : 'Reading receipt…';
+  render();
+  let r, body = file;
   try {
+    if (photo) body = await preparePhoto(file);
+    if (body.size > MAX_MB * 1024 * 1024) throw new Error(`File too large (max ${MAX_MB} MB).`);
     r = await fetch('/api/import', {
       method: 'POST',
-      headers: {'Content-Type': 'application/pdf', 'X-Filename': encodeURIComponent(file.name)},
-      body: file,
-    }).then(res => res.json());
-  } catch {
-    r = { error: 'Upload failed. Is the server still running?' };
+      headers: {'Content-Type': photo ? 'image/jpeg' : 'application/pdf', 'X-Filename': encodeURIComponent(file.name)},
+      body,
+    }).then(res => res.json()).catch(() => ({ error: 'Upload failed. Is the server still running?' }));
+  } catch (e) {
+    r = { error: e.message };
   }
   S.busy = false;
   if (r.error) { S.importError = r.error; return render(); }
+  if (S.photoUrl) URL.revokeObjectURL(S.photoUrl);
+  S.photoUrl = photo ? URL.createObjectURL(body) : null;
   S.receipt = r;
   S.assign = r.items.map(() => []);
   S.idx = 0;
-  S.step = 2;
-  document.getElementById('meta').textContent =
-    `${r.date ?? ''} · ${r.items.length} items · ${eur(r.receipt_total ?? r.items_total)}`;
+  // Photos are always reviewed; a PDF only when its items don't add up to the total.
+  S.step = (r.source === 'photo' || !r.total_matches) ? 2 : 3;
+  updateMeta();
   render();
 }
 
@@ -177,11 +259,156 @@ document.addEventListener('drop', e => {
   if (S.step === 1) importFile(e.dataTransfer.files[0]);
 });
 
-/* ---------- Step 2: participants ---------- */
-function renderPeople() {
+/* ---------- Step 2: review & correct the items ---------- */
+// "1,09" / "€ 1.09" / "-0,5" -> "1.09"; null when it isn't an amount
+const parseAmount = s => {
+  const t = String(s).replace(/[€\s]/g, '').replace(',', '.');
+  return /^-?\d+(\.\d{1,2})?$/.test(t) ? Number(t).toFixed(2) : null;
+};
+const fmtIn = v => String(v).replace('.', ',');
+
+function recalc() {
   const r = S.receipt;
+  const cents = r.items.reduce((s, x) => s + Math.round(Number(x.amount) * 100), 0);
+  r.items_total = (cents / 100).toFixed(2);
+  r.total_matches = r.receipt_total != null && Math.round(Number(r.receipt_total) * 100) === cents;
+}
+
+function reviewStatus() {
+  const r = S.receipt;
+  recalc();
+  const unread = (r.skipped ?? []).length;
+  let html;
+  if (r.receipt_total == null) {
+    html = `<div class="banner warn">The receipt total wasn't found. Type it in below to check that the items add up.</div>`;
+  } else if (r.total_matches) {
+    html = `<div class="banner ok">All items add up to the receipt total of ${eur(r.receipt_total)}.</div>`;
+  } else {
+    const diff = Number(r.receipt_total) - Number(r.items_total);
+    html = `<div class="banner warn">The items add up to ${eur(r.items_total)}, but the receipt total is ${eur(r.receipt_total)}
+      (${diff > 0 ? 'missing' : 'too much'}: ${eur(Math.abs(diff))}). Check the highlighted lines${unread ? ' and the lines that couldn’t be read' : ''}.</div>`;
+  }
+  document.getElementById('rstatus').innerHTML = html;
+  document.getElementById('isum').textContent = eur(r.items_total);
+  const bad = app.querySelector('.edit-row input.bad, #rtotal.bad');
+  document.getElementById('go').disabled = !!bad || !r.items.length;
+}
+
+// quantity x unit price (minus a discount), as a fix for an amount that OCR misread
+function expected(x) {
+  const q = Number(String(x.quantity).replace(/kg$/, '').replace(',', '.'));
+  const v = q * Number(x.unit_price) + Number(x.discount || 0);
+  return x.quantity && x.unit_price && v > 0 ? (Math.round(v * 100) / 100).toFixed(2) : null;
+}
+
+// "8 × € 1,29 − € 2,58 korting": how the amount was made up
+function qtyText(x) {
+  const parts = [];
+  if (x.quantity) parts.push(`${esc(x.quantity)} × ${eur(x.unit_price)}`);
+  if (x.discount) parts.push(`− ${eur(-x.discount)} ${esc((x.discount_names || []).join(', ') || 'discount')}`);
+  return parts.join(' ');
+}
+
+function addItem(name = '', amount = '0.00') {
+  S.receipt.items.push({ article: '', name, quantity: '', unit_price: '', amount });
+  S.assign.push([]);
+}
+
+function renderReview() {
+  const r = S.receipt;
+  const skipped = r.skipped ?? [];
   app.innerHTML = `
-    ${r.total_matches ? '' : `<div class="banner warn">Heads up: the parsed items add up to ${eur(r.items_total)}, but the receipt total is ${eur(r.receipt_total)}. Some lines may have been missed.</div>`}
+    <div id="rstatus"></div>
+    <div class="review ${S.photoUrl ? '' : 'no-photo'}">
+      <div>
+        <div class="card">
+          <h2>Check the items</h2>
+          <p class="muted lead">${r.source === 'photo'
+            ? 'Read from your photo. Text recognition makes mistakes, so compare with the ticket and fix names or amounts.'
+            : 'Fix any line that was read wrong.'}</p>
+          <div>${r.items.map((x, i) => `
+            <div class="edit-row ${x.check ? 'check' : ''}">
+              <input type="text" data-f="name" data-i="${i}" value="${esc(x.name)}" placeholder="Item name" aria-label="Item name">
+              <input type="text" data-f="amount" data-i="${i}" class="amt" value="${esc(fmtIn(x.amount))}" inputmode="decimal" aria-label="Amount">
+              <button data-del="${i}" title="Remove line" aria-label="Remove line">×</button>
+              ${x.quantity || x.discount || x.check ? `<div class="meta">${qtyText(x)}${
+                x.check ? ` doesn’t match, please check${expected(x) ? ` <button class="small" data-fix="${i}">Use ${eur(expected(x))}</button>` : ''}` : ''}</div>` : ''}
+            </div>`).join('')}</div>
+          <button class="small" id="addLine" style="margin-top:10px">+ Add a line</button>
+          <div class="sums num">
+            <span>Items total</span><strong id="isum"></strong>
+            <label for="rtotal">Receipt total</label>
+            <input type="text" id="rtotal" inputmode="decimal" placeholder="0,00"
+                   value="${r.receipt_total == null ? '' : esc(fmtIn(r.receipt_total))}">
+          </div>
+        </div>
+        ${skipped.length ? `<div class="card">
+          <h2>Lines that couldn’t be read</h2>
+          <p class="muted lead">These look like item lines, but the numbers didn't make sense. Add them if they're missing above.</p>
+          ${skipped.map((l, i) => `<div class="suggest"><code>${esc(l)}</code>
+            <button class="small" data-sk="${i}">Add</button></div>`).join('')}
+        </div>` : ''}
+        ${r.ocr_text ? `<details><summary>Show recognised text</summary><pre class="ocr">${esc(r.ocr_text)}</pre></details>` : ''}
+      </div>
+      ${S.photoUrl ? `<div class="photo"><img src="${S.photoUrl}" alt="Your receipt photo"></div>` : ''}
+    </div>
+    <div class="row spread" style="margin-top:16px">
+      <button id="back">← Other receipt</button>
+      <button class="primary" id="go">Looks good →</button>
+    </div>`;
+
+  app.querySelectorAll('.edit-row input').forEach(inp => inp.oninput = () => {
+    const x = r.items[+inp.dataset.i];
+    if (inp.dataset.f === 'name') { x.name = inp.value; return; }
+    const v = parseAmount(inp.value);
+    inp.classList.toggle('bad', v === null);
+    if (v !== null) { x.amount = v; delete x.check; inp.closest('.edit-row').classList.remove('check'); }
+    reviewStatus();
+  });
+  const rt = document.getElementById('rtotal');
+  rt.oninput = () => {
+    const v = rt.value.trim() === '' ? null : parseAmount(rt.value);
+    rt.classList.toggle('bad', rt.value.trim() !== '' && v === null);
+    r.receipt_total = v;
+    reviewStatus();
+  };
+  app.querySelectorAll('[data-fix]').forEach(b => b.onclick = () => {
+    const x = r.items[+b.dataset.fix];
+    x.amount = expected(x); delete x.check;
+    render();
+  });
+  app.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
+    r.items.splice(+b.dataset.del, 1);
+    S.assign.splice(+b.dataset.del, 1);
+    render();
+  });
+  document.getElementById('addLine').onclick = () => {
+    addItem(); render();
+    app.querySelectorAll('.edit-row input[data-f="name"]')[r.items.length - 1]?.focus();
+  };
+  app.querySelectorAll('[data-sk]').forEach(b => b.onclick = () => {
+    const line = skipped[+b.dataset.sk];
+    // "A 21411 BONI Tofu Bio 2x200g Lt 1139 1,35" -> name "BONI Tofu Bio 2x200g", amount 1,35
+    const amount = parseAmount(line.match(/-?\d+,\d{2}(?=\s*[A-D]?\s*$)/)?.[0] ?? '0') ?? '0.00';
+    const words = line.replace(/^\s*(?:[A-Z0-9]\s+)?\d{3,7}\s+/, '').split(/\s+/);
+    while (words.length && /^([-\d,.]+|k\w{0,2}|[A-Za-z]{1,2})$/.test(words.at(-1).replace(/^[\d,]+(?=kg)/, ''))) words.pop();
+    addItem(words.join(' '), amount);
+    skipped.splice(+b.dataset.sk, 1);
+    render();
+  });
+  document.getElementById('back').onclick = () => { S.step = 1; render(); };
+  document.getElementById('go').onclick = () => {
+    r.items.forEach((x, i) => { x.name = x.name.trim() || `Item ${i + 1}`; });
+    updateMeta();
+    S.idx = Math.min(S.idx, r.items.length - 1);
+    S.step = 3; render();
+  };
+  reviewStatus();
+}
+
+/* ---------- Step 3: participants ---------- */
+function renderPeople() {
+  app.innerHTML = `
     <div class="card">
       <h2>Who took part in this purchase?</h2>
       <form id="addf" class="row">
@@ -194,7 +421,7 @@ function renderPeople() {
     </div>
     <div class="row spread">
       <div class="row">
-        <button id="back">← Receipt</button>
+        <button id="back">← Items</button>
         <span class="muted">${S.people.length} participant${S.people.length === 1 ? '' : 's'}</span>
       </div>
       <button class="primary" id="go" ${S.people.length ? '' : 'disabled'}>Assign items →</button>
@@ -212,8 +439,8 @@ function renderPeople() {
     S.assign = S.assign.map(a => a.filter(p => p !== name));
     render();
   });
-  document.getElementById('back').onclick = () => { S.step = 1; render(); };
-  document.getElementById('go').onclick = () => { S.step = 3; render(); };
+  document.getElementById('back').onclick = () => { S.step = 2; render(); };
+  document.getElementById('go').onclick = () => { S.step = 4; render(); };
 }
 
 /* ---------- Step 3: item-by-item assignment ---------- */
@@ -221,7 +448,7 @@ function renderItem() {
   const items = S.receipt.items, it = items[S.idx], sel = S.assign[S.idx];
   const done = S.assign.filter(a => a.length).length;
   const share = sel.length ? Number(it.amount) / sel.length : null;
-  const qty = it.quantity ? `${esc(it.quantity)} × ${eur(it.unit_price)}` : 'Discount';
+  const qty = qtyText(it) || (Number(it.amount) < 0 ? 'Discount' : '');
   app.innerHTML = `
     <div class="row spread muted num"><span>Item ${S.idx + 1} of ${items.length}</span><span>${done}/${items.length} assigned</span></div>
     <div class="bar"><div style="width:${done / items.length * 100}%"></div></div>
@@ -276,10 +503,10 @@ function toggle(i) {
 function setAll() { S.assign[S.idx] = [...S.people]; render(); }
 function same() { if (S.idx > 0) { S.assign[S.idx] = [...S.assign[S.idx - 1]]; render(); } }
 function next() { if (S.idx < S.receipt.items.length - 1) { S.idx++; render(); } else finish(); }
-function prev() { if (S.idx > 0) { S.idx--; } else { S.step = 2; } render(); }
+function prev() { if (S.idx > 0) { S.idx--; } else { S.step = 3; } render(); }
 
 document.addEventListener('keydown', e => {
-  if (S.step !== 3 || e.target.tagName === 'INPUT' || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (S.step !== 4 || e.target.tagName === 'INPUT' || e.metaKey || e.ctrlKey || e.altKey) return;
   if (/^[1-9]$/.test(e.key)) toggle(+e.key - 1);
   else if (e.key === 'a' || e.key === 'A') setAll();
   else if (e.key === 's' || e.key === 'S') same();
@@ -289,7 +516,7 @@ document.addEventListener('keydown', e => {
 
 /* ---------- Step 4: overview ---------- */
 async function finish() {
-  S.step = 4;
+  S.step = 5;
   app.innerHTML = '<div class="card muted">Calculating…</div>';
   S.result = await fetch('/api/split', {
     method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -322,7 +549,7 @@ function renderSummary() {
       <button id="back">← Edit assignments</button>
       <button id="copy">Copy as text</button>
     </div>`;
-  document.getElementById('back').onclick = () => { S.step = 3; render(); };
+  document.getElementById('back').onclick = () => { S.step = 4; render(); };
   document.getElementById('copy').onclick = async e => {
     const txt = `Colruyt ${r.date ?? ''}\n` + res.people.map(p => `${p.name}: ${eur(p.total)}`).join('\n');
     await navigator.clipboard.writeText(txt);

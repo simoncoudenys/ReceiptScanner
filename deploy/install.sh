@@ -4,13 +4,13 @@
 set -euo pipefail
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
 
-# Dependencies: python3 + pdftotext (poppler)
+# Dependencies: python3 + pdftotext (poppler) + tesseract OCR with Dutch data (for photos)
 if command -v apt-get >/dev/null; then
-  apt-get update && apt-get install -y python3 poppler-utils
+  apt-get update && apt-get install -y python3 poppler-utils tesseract-ocr tesseract-ocr-nld
 elif command -v dnf >/dev/null; then
-  dnf install -y python3 poppler-utils
+  dnf install -y python3 poppler-utils tesseract tesseract-langpack-nld
 elif command -v apk >/dev/null; then
-  apk add python3 poppler-utils
+  apk add python3 poppler-utils tesseract-ocr tesseract-ocr-data-nld
 fi
 
 id receiptscanner >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin receiptscanner
